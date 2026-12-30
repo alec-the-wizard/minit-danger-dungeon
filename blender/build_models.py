@@ -707,23 +707,39 @@ def build_mimic():
 # PLAYER VIEWMODELS + CROWN + PROPS
 # ===========================================================================
 def build_shield():
+    # Seen from behind: the player looks at the back plate, cross brace and grip.
+    # The blue face and emblem sit on the far side (+Y), pointing at the monsters.
     m = Model('shield', layout=(0, -7.0, 0))
     p = m.part('shield')
     outline = [(-0.25, 0.06), (-0.17, -0.2), (0.0, -0.38), (0.17, -0.2), (0.25, 0.06), (0.24, 0.31), (-0.24, 0.31)]
-    rim = [(x * 1.14, z * 1.13 + 0.0) for x, z in outline]
-    p.prism(rim, -0.04, 0.04, color=(0.95, 0.72, 0.22))
-    p.prism(outline, -0.075, 0.0, color=(0.16, 0.42, 0.92))
-    # shield face is flat in Y: override gradient to run top→bottom in Z
-    p.pieces[-1].zrange = (-0.42, 0.36)
-    # raised center ridge + white emblem (diamond cross)
-    p.box((0.12, 0.035, 0.46), (0, -0.09, 0.02), color=(0.93, 0.96, 1.0), zrange=(-0.42, 0.36))
-    p.box((0.34, 0.035, 0.1), (0, -0.09, 0.08), color=(0.93, 0.96, 1.0), zrange=(-0.42, 0.36))
-    p.ico(0.085, (0, -0.115, 0.08), scale=(1.0, 0.55, 1.0), color=GOLD)
-    # rivets on the rim
-    for (rx, rz) in [(-0.23, 0.33), (0.23, 0.33), (-0.26, 0.02), (0.26, 0.02), (0.0, -0.4), (-0.17, -0.24), (0.17, -0.24)]:
-        p.ico(0.032, (rx, -0.06, rz), scale=(1, 0.6, 1), color=GOLD_L)
-    # back handle
-    p.box((0.1, 0.12, 0.24), (0, 0.09, 0.06), color=(0.3, 0.2, 0.12))
+    rim = [(x * 1.14, z * 1.13) for x, z in outline]
+    zr = (-0.43, 0.35)
+    # gold rim wrapping the whole edge
+    p.prism(rim, -0.055, 0.05, color=(0.95, 0.72, 0.22), zrange=zr)
+    # front face (away from the player): blue with white cross emblem and boss
+    p.prism(outline, 0.02, 0.075, color=(0.16, 0.42, 0.92), zrange=zr)
+    p.box((0.12, 0.03, 0.44), (0, 0.09, 0.02), color=(0.93, 0.96, 1.0), zrange=zr)
+    p.box((0.32, 0.03, 0.095), (0, 0.09, 0.08), color=(0.93, 0.96, 1.0), zrange=zr)
+    p.ico(0.08, (0, 0.105, 0.08), scale=(1.0, 0.6, 1.0), color=GOLD)
+    # back plate (what the player sees): simpler, slightly darker blue
+    back = [(x * 0.9, z * 0.9 + 0.005) for x, z in outline]
+    p.prism(back, -0.085, -0.045, color=(0.24, 0.36, 0.62), zrange=zr)
+    # horizontal iron brace + mounts
+    p.box((0.34, 0.035, 0.075), (0, -0.098, 0.05), color=(0.34, 0.37, 0.45), zrange=zr)
+    for sx in (-1, 1):
+        p.box((0.055, 0.065, 0.075), (sx * 0.115, -0.11, 0.05), color=(0.3, 0.33, 0.4), zrange=zr)
+        p.ico(0.03, (sx * 0.158, -0.105, 0.05), scale=(1, 0.55, 1), color=GOLD_L)
+    # leather-wrapped grip: the place to hold it
+    p.limb((-0.12, -0.155, 0.05), (0.12, -0.155, 0.05), 0.038, 0.038, 6, (0.48, 0.3, 0.17))
+    for x in (-0.065, 0.0, 0.065):
+        p.limb((x - 0.008, -0.155, 0.05), (x + 0.008, -0.155, 0.05), 0.044, 0.044, 6, (0.3, 0.19, 0.11))
+    # lower arm strap
+    p.box((0.3, 0.035, 0.07), (0, -0.098, -0.14), color=(0.42, 0.26, 0.15), zrange=zr)
+    p.box((0.07, 0.05, 0.05), (-0.13, -0.11, -0.14), color=(0.3, 0.33, 0.4), zrange=zr)
+    p.box((0.07, 0.05, 0.05), (0.13, -0.11, -0.14), color=(0.3, 0.33, 0.4), zrange=zr)
+    # small rivets on the rim edge
+    for (rx, rz) in [(-0.245, 0.34), (0.245, 0.34), (-0.27, 0.02), (0.27, 0.02), (0.0, -0.42)]:
+        p.ico(0.028, (rx, -0.062, rz), scale=(1, 0.55, 1), color=(0.96, 0.8, 0.36))
     return m
 
 

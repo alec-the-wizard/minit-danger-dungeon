@@ -13,25 +13,31 @@
    How the fight works
    -------------------
    The player faces three monsters, one after another, drawn from the seven
-   models with the post's `seed`. Each monster cycles through:
+   models with the post's `seed`. After a short idle beat each monster picks
+   its next move with the seeded combat RNG -- 50% an attack, 50% a
+   distraction, never the same one more than three times in a row:
 
-     idle -> windup (leans back, shines BLUE) -> lunge (towards the player)
-          -> recover -> opening (looks around, shines RED) -> gap -> idle
+     attack:   windup (leans back, shield button pulses BLUE) -> lunge
+               (towards the player) -> recover -> gap -> idle
+     opening:  opening (looks around, sword button pulses RED) -> gap -> idle
+
+   The monster itself is never tinted: the blue / red hint lives on the two HUD
+   buttons (and their sound cues).
 
    * Tap SHIELD while the monster is in windup or lunge: the attack is blocked,
      and the next sword hit deals +50% damage.
    * Tap SWORD at any time: it always lands (10 base damage). During the red
      opening it deals +50%, and stacked with a block bonus that doubles it.
-   * Let a lunge land and the player is knocked back, loses 1.5 seconds and the
+   * Let a lunge land and the player is knocked back, loses 3 seconds and the
      screen flashes red.
-   * Each monster has 140 health. When one falls, "Level Up!" flashes and the
+   * Each monster has 120 health. When one falls, "Level Up!" flashes and the
      next enters; the third one wears a crown.
 
    The clock is capped at 90 seconds. The final score depends only on how fast
    the challenge was cleared: 100 points at 90 seconds, rising geometrically
-   to 100,000 at 30 seconds (clamped). The tuning makes the fastest possible
-   clean run about 48 seconds, comfortably above the 35 second floor, so the
-   30 second ceiling stays out of reach. No score and no timer are shown
+   to 100,000 at 30 seconds (clamped). Even the fastest possible clean run
+   takes a little over 40 seconds, comfortably above the 35 second floor, so
+   the 30 second ceiling stays out of reach. No score and no timer are shown
    in-game.
    ========================================================================== */
 import { initializeSDK, getConfigValue, reportResult, loadingDone } from '@minit-games/sdk';
@@ -82,10 +88,10 @@ function pickTeam(seedText) {
 }
 
 /* ---- tuning ----------------------------------------------------------- */
-const MAX_HP = 140;
+const MAX_HP = 120;
 const BASE_DAMAGE = 10;
-const SWORD_COOLDOWN = 1.40;     // seconds between sword swings
-const HIT_PENALTY = 1.5;         // seconds lost when the monster lands a lunge
+const SWORD_COOLDOWN = 1.44;     // seconds between sword swings (1.6 s - 10%)
+const HIT_PENALTY = 3.0;         // seconds lost when the monster lands a lunge
 const MAX_TIME = 90;             // hard stop
 const DUR = {
 	enter: 0.70, idle: 0.60, windup: 0.50, lunge: 0.20,
@@ -108,9 +114,36 @@ const canvas = document.getElementById('application-canvas');
 const hud = createHud();
 const audio = createAudio({ sound: SOUND_ON, music: MUSIC_ON });
 const rng = makeRng(`${SEED}|scene`);
+const combatRng = makeRng(`${SEED}|combat`);
 const team = pickTeam(SEED);
 
 preloadFeedbackFont();
+
+/* ---- feedback ----------------------------------------------------------
+   Only four short messages exist: "Block" and "Hit" (green), "Ouch!" (red)
+   and "Level Up!" (green). One at a time: anything new replaces what is on
+   screen, and while "Level Up!" is up every other message is suppressed so
+   nothing can ever share the screen with it. */
+const LEVEL_UP_MS = 1000;
+const LEVEL_UP_FADE_MS = 180;
+let feedbackMutedUntil = 0;
+
+function clearFeedbackDom() {
+	for (const el of document.querySelectorAll('.drop-feedback-text')) { el.remove(); }
+}
+
+function say(text, variant, duration) {
+	if (performance.now() < feedbackMutedUntil) { return; }
+	clearFeedbackDom();
+	if (variant === 'negative') { showNegativeFeedback(text, duration); }
+	else { showPositiveFeedback(text, duration); }
+}
+
+function sayLevelUp() {
+	clearFeedbackDom();
+	feedbackMutedUntil = performance.now() + LEVEL_UP_MS + LEVEL_UP_FADE_MS;
+	showPositiveFeedback('Level Up!', LEVEL_UP_MS);
+}
 
 /* ---- game state ------------------------------------------------------- */
 const state = {
@@ -123,11 +156,30 @@ const state = {
 	blockBonus: false,
 	swordCd: 0,
 	blockedThisAttack: false,
+	lastAction: null,      // 'attack' | 'opening', for the max-3-in-a-row rule
+	runLength: 0,          // how many times in a row lastAction happened
 	stats: { blocks: 0, doubleHits: 0, hitsTaken: 0, kills: 0 },
 	finished: false,
 	win: false,
 	result: null,
 };
+
+/**
+ * The monster's next move: an attack (blue lunge) or a distraction (red
+ * opening), 50% each, never the same one more than three times in a row.
+ * Drawn from the seeded combat RNG so a post's seed fixes the whole fight.
+ */
+function nextAction() {
+	if (state.lastAction !== null && state.runLength >= 3) {
+		state.lastAction = state.lastAction === 'attack' ? 'opening' : 'attack';
+		state.runLength = 1;
+		return state.lastAction;
+	}
+	const action = combatRng() < 0.5 ? 'attack' : 'opening';
+	if (action === state.lastAction) { state.runLength++; }
+	else { state.lastAction = action; state.runLength = 1; }
+	return action;
+}
 
 let scene = null;
 let app = null;
@@ -135,11 +187,13 @@ let ready = false;
 let paused = false;
 
 /* ---- tutorial: gesture hints through the Minit SDK overlay ------------
-   First-time players only. No dialog and no text box: a pointing finger and
-   a highlight ring sit on the shield button while the first monster winds up,
-   then move to the sword button when it glows red. Once both moves have been
-   tried (or after a few cycles) the overlay disappears for the rest of the
-   run. `shouldShowTutorial()` gates it on the host's returning-player flag. */
+   First-time players only. No dialog and no text box: the first time the
+   monster attacks (shield button pulses blue), a pointing finger and a
+   highlight ring sit on the shield button; the first time it gets distracted
+   (sword button pulses red) they sit on the sword button. Once both moves
+   have been tried (or after a few moves) the overlay disappears for the rest
+   of the run. `shouldShowTutorial()` gates it on the host's returning-player
+   flag. */
 let tut = null;
 
 function tutorialInit() {
@@ -147,7 +201,7 @@ function tutorialInit() {
 	try {
 		tut = {
 			overlay: createTutorialOverlay({ container: document.body }),
-			cycles: 0, blockDone: false, strikeDone: false,
+			actions: 0, blockDone: false, strikeDone: false,
 			showing: null, finger: null, highlight: null,
 		};
 	} catch { tut = null; }
@@ -191,23 +245,25 @@ function tutorialUpdate() {
 	if (tut.highlight) { tut.highlight.setPosition(c.x, c.y); }
 }
 
-function tutorialOnWindup() {
+/** Point at the right button for whichever move the monster just started. */
+function tutorialOnAction(action) {
 	if (!tut) { return; }
-	tut.cycles++;
-	if (tut.cycles > 5) { tutorialEnd(); return; }
-	if (!tut.blockDone) { tutorialShow('shield'); }
+	tut.actions++;
+	if (tut.actions > 6) { tutorialEnd(); return; }
+	if (action === 'attack') {
+		if (tut.showing === 'sword') { tutorialHide(); }
+		if (!tut.blockDone) { tutorialShow('shield'); }
+	} else {
+		if (tut.showing === 'shield') { tutorialHide(); }
+		if (!tut.strikeDone) { tutorialShow('sword'); }
+	}
 }
 
 function tutorialOnBlocked() {
 	if (!tut) { return; }
 	tut.blockDone = true;
 	if (tut.showing === 'shield') { tutorialHide(); }
-}
-
-function tutorialOnOpening() {
-	if (!tut || tut.strikeDone) { return; }
-	if (!tut.blockDone && tut.cycles < 2) { return; }   // let them try the shield first
-	tutorialShow('sword');
+	if (tut.strikeDone) { tutorialEnd(); }
 }
 
 function tutorialOnOpeningEnd() {
@@ -217,7 +273,8 @@ function tutorialOnOpeningEnd() {
 function tutorialOnStrike() {
 	if (!tut) { return; }
 	tut.strikeDone = true;
-	tutorialEnd();
+	if (tut.showing) { tutorialHide(); }
+	if (tut.blockDone) { tutorialEnd(); }
 }
 
 /* ---- phases ----------------------------------------------------------- */
@@ -235,6 +292,8 @@ function beginMonster(index) {
 	state.blockBonus = false;
 	state.blockedThisAttack = false;
 	state.swordCd = 0;
+	state.lastAction = null;
+	state.runLength = 0;
 	state.phase = 'enter';
 	state.phaseT = 0;
 	hud.reset(MAX_HP);
@@ -256,7 +315,7 @@ function playerStruck() {
 	hud.shakeSkull();
 	scene.playerHit();
 	audio.hurt();
-	showNegativeFeedback('Hit! +1.5s', 950);
+	say('Ouch!', 'negative', 800);
 	// The penalty itself can push the clock to the 90 second stop.
 	if (state.elapsed >= MAX_TIME) {
 		state.elapsed = MAX_TIME;
@@ -277,7 +336,7 @@ function defeatMonster() {
 	scene.monsterDeath();
 	audio.monsterDeath();
 	audio.levelUp();
-	showPositiveFeedback('Level Up!');
+	sayLevelUp();
 	tutorialEnd();
 }
 
@@ -308,11 +367,18 @@ function stepGame(dt) {
 			break;
 		case 'idle':
 			if (state.phaseT >= DUR.idle) {
-				state.blockedThisAttack = false;
-				enterPhase('windup');
-				audio.cueBlue();
-				hud.cueShield(true);
-				tutorialOnWindup();
+				if (nextAction() === 'attack') {
+					state.blockedThisAttack = false;
+					enterPhase('windup');
+					audio.cueBlue();
+					hud.cueShield(true);
+					tutorialOnAction('attack');
+				} else {
+					enterPhase('opening');
+					audio.cueRed();
+					hud.cueSword(true);
+					tutorialOnAction('opening');
+				}
 			}
 			break;
 		case 'windup':
@@ -327,10 +393,7 @@ function stepGame(dt) {
 			break;
 		case 'recover':
 			if (state.phaseT >= (state.blockedThisAttack ? DUR.recBlocked : DUR.recover)) {
-				enterPhase('opening');
-				audio.cueRed();
-				hud.cueSword(true);
-				tutorialOnOpening();
+				enterPhase('gap');
 			}
 			break;
 		case 'opening':
@@ -374,7 +437,7 @@ function doBlock() {
 		state.phase = 'recover';
 		state.phaseT = 0;
 		audio.block();
-		showPositiveFeedback('Blocked!', 620);
+		say('Block', 'positive', 620);
 		tutorialOnBlocked();
 	}
 }
@@ -400,9 +463,9 @@ function doSword() {
 	hud.damage(prevHp, state.hp);
 	scene.monsterHit(dmg >= 15, isDouble);
 	audio.hit(dmg >= 15);
-	if (isDouble) { showPositiveFeedback('Double Hit!', 800); }
 	if (opening) { tutorialOnStrike(); }
 	if (state.hp <= 0) { defeatMonster(); }
+	else { say('Hit', 'positive', 620); }
 }
 
 /* ---- ending the run ---------------------------------------------------- */
@@ -417,7 +480,7 @@ function finish(win) {
 
 	hud.resetTransient();
 	tutorialEnd();
-	if (win) { audio.victory(); } else { audio.timeUp(); }
+	if (win) { audio.victory(); } else { audio.timeUp(); clearFeedbackDom(); }
 	audio.endMusic();
 
 	// flavorText is a session moment rendered by the host beneath the score --
@@ -512,6 +575,12 @@ window.__dd = {
 	scoreForTime,
 	constants: { MAX_HP, BASE_DAMAGE, SWORD_COOLDOWN, HIT_PENALTY, MAX_TIME, DUR },
 	teamsForSeed: (seed) => pickTeam(String(seed)),
+	/** Test helper: draw n monster actions from the live rule (mutates the run history). */
+	sampleActions(n) {
+		const out = [];
+		for (let i = 0; i < n; i++) { out.push(nextAction()); }
+		return out;
+	},
 	buttonCenter: (which) => hud.buttonCenter(which),
 	get snapshot() {
 		return {
@@ -520,7 +589,8 @@ window.__dd = {
 			swordCd: Number(state.swordCd.toFixed(3)), finished: state.finished, win: state.win,
 			stats: { ...state.stats }, result: state.result,
 			monster: scene && scene.actor ? { id: scene.actor.id, state: scene.actor.state, isBoss: scene.actor.isBoss } : null,
-			tutorial: tut ? { cycles: tut.cycles, blockDone: tut.blockDone, strikeDone: tut.strikeDone, showing: tut.showing } : null,
+			lastAction: state.lastAction, runLength: state.runLength,
+			tutorial: tut ? { actions: tut.actions, blockDone: tut.blockDone, strikeDone: tut.strikeDone, showing: tut.showing } : null,
 		};
 	},
 };

@@ -4,26 +4,38 @@ A one-minute first-person dungeon gauntlet for [Minit Games](https://minit.studi
 built with the [PlayCanvas](https://playcanvas.com) engine, Vite and the official
 [`@minit-games/sdk`](https://www.npmjs.com/package/@minit-games/sdk).
 
-Stand in a torch-lit fantasy corridor with a shield floating at your left and a
-sword at your right. Three monsters come at you one after another, drawn from
-seven with the post's **seed**. Each one cycles through the same tells:
+Stand in a torch-lit fantasy corridor with a shield floating at your left
+(seen from behind: plain back plate, leather grip and arm strap) and a sword at
+your right. Three monsters come at you one after another, drawn from
+seven with the post's **seed**. Each monster decides between two moves with
+the seeded RNG — 50% an attack, 50% a distraction, never the same more than
+three times in a row:
 
-- **Blue shine + leans back + lunges** → tap the blue **shield** button to block.
-  A blocked lunge empowers your next sword hit (+50% damage).
-- **Red shine + looks around, distracted** → tap the red **sword** button for an
-  opening strike (+50% damage). Stacked with the block bonus that is **double
-  damage** (10 → 15 → 20 per hit).
+- **Blue shield button pulses + monster leans back + lunges** → tap the blue
+  **shield** button to block. A blocked lunge empowers your next sword hit
+  (+50% damage).
+- **Red sword button pulses + monster looks around, distracted** → tap the red
+  **sword** button for an opening strike (+50% damage). Stacked with the block
+  bonus that is **double damage** (10 → 15 → 20 per hit).
+
+The monster itself is never tinted during an attack or an opening — the blue /
+red hint lives on the buttons (plus their sound cues).
 - Sword hits always land, even in idle or while the monster is attacking — they
   just deal less than a well-timed opening strike.
 - If a lunge gets through, you are knocked back, the screen flashes red and you
-  lose **1.5 seconds**. Each monster has 140 health; after each falls a
+  lose **3 seconds**. Each monster has 120 health; after each falls a
   "Level Up!" flashes and the next enters. The third wears a golden crown.
 
-No score and no timer are shown while playing. The run ends when all three
-monsters fall or at the 90 second hard stop. The final score depends only on
-the clear time: **100 points at 90 s**, rising geometrically (×10 per 20 s
-saved) to **100,000 at 30 s**, clamped. The tuning makes a clean run take
-roughly 48–60 s, so the 30 s ceiling is intentionally out of reach.
+The only feedback messages are a green "Hit", a green "Block", a red "Ouch!"
+and the green "Level Up!" (which takes priority — nothing else shows while it
+is up). No score and no timer are shown while playing.
+
+The run ends when all three monsters fall or at the 90 second hard stop. The
+final score depends only on the clear time: **100 points at 90 s**, rising
+geometrically (×10 per 20 s saved) to **100,000 at 30 s**, clamped. The tuning
+keeps a clean run around 55–70 s (a perfect reactions-only run is ~56–72 s,
+an all-out blocking speedrun ~39–40 s), so nothing can finish under 35 s and
+the 30 s ceiling stays out of reach.
 
 ```bash
 npm install
@@ -86,7 +98,9 @@ saves `blender/danger-dungeon.blend` and writes `src/assets/models.js`
 The game renders every mesh **unlit** (`useLighting = false`, vertex colours
 drive `emissive`). There are no lights and no shadows anywhere — the paint is
 the lighting. Torch glow is painted into the wall and floor vertex colours; the
-blue and red monster telegraphs are additive light passes over the same meshes.
+only runtime tint on a monster is a brief neutral white flash when a sword hit
+lands (and while it falls). Attack / opening cues are not painted on monsters:
+they are the pulsing blue / red rings on the HUD buttons plus sound cues.
 
 Music and all sound effects are original and synthesised in code — nothing is
 downloaded or fetched at runtime; assets are bundled.
@@ -101,8 +115,8 @@ downloaded or fetched at runtime; assets are bundled.
 
 The first-time tutorial uses the SDK overlay (`shouldShowTutorial()` +
 `createTutorialOverlay`) with a pointing finger and highlight ring on the
-shield button during the first blue wind-up, then on the sword button when the
-red opening appears — no dialog or text box. Returning players never see it.
+shield button the first time it pulses blue, and on the sword button the first
+time it pulses red — no dialog or text box. Returning players never see it.
 
 ## Platform notes
 

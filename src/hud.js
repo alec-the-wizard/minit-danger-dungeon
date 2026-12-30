@@ -18,9 +18,9 @@ export function createHud() {
 	const swordBtn = $('btn-sword');
 	const cdMask = $('cd-mask');
 
-	let maxHp = 140;
-	let hp = 140;
-	let ghost = 140;
+	let maxHp = 120;
+	let hp = 120;
+	let ghost = 120;
 	let ghostDelay = 0;
 	let flashT = -1;
 	let lastCdStep = -1;

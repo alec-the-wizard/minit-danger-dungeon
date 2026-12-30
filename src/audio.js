@@ -6,7 +6,7 @@
      * the music loop ("Corridor of Bones"), decoded from the mu-law bytes
        tools/gen-music.mjs inlined into src/assets/music.js; and
      * every sound effect, synthesised on the spot from oscillators and noise:
-       sword swishes, blocks, the blue/red monster cues, hits, level-ups.
+       sword swishes, blocks, the blue/red button cues, hits, level-ups.
 
    Two buses hang off the master gain so the `sound` and `music` config values
    can be honoured independently. Nothing is played before a real gesture has

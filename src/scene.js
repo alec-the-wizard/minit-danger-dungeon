@@ -7,9 +7,12 @@
 
    Light & shadows: there are none. Every surface is a vertex-painted low-poly
    mesh rendered unlit (see models.js), so the painted top-light / bottom-dark
-   gradients, the warm torch pools baked into the walls and floor, and the
-   blue/red glow tints are the entire lighting model. castShadows is false on
-   every mesh instance and no lights exist in the app.
+   gradients and the warm torch pools baked into the walls and floor are the
+   entire lighting model. castShadows is false on every mesh instance and no
+   lights exist in the app.
+
+   Monsters are never tinted to telegraph a move: the attack / opening cue is
+   the pulsing ring on the shield / sword button plus its sound.
    ========================================================================== */
 import {
 	AppBase, AppOptions, createGraphicsDevice, Entity, Color, Vec3, Mesh, MeshInstance,
@@ -20,15 +23,15 @@ import { createUnlitMaterial, setMaterialTint, createModel, getModelMeshes } fro
 const CAMERA_FOV = 58;
 const CAMERA_HEIGHT = 1.55;
 
-/** Per-monster staging: how far away it stands, how big, where the aura sits. */
+/** Per-monster staging: how far away it stands, how big, where hit sparks appear. */
 export const MONSTERS = {
-	skeleton: { name: 'Skeleton Warrior', dist: 4.55, scale: 1.0, crownOnHead: true, lunge: 0.95, auraY: 1.3, auraSize: 2.7 },
-	rat: { name: 'Giant Rat', dist: 4.45, scale: 1.08, crownOnHead: true, lunge: 0.95, auraY: 1.0, auraSize: 2.7 },
-	spider: { name: 'Black Spider', dist: 5.0, scale: 0.86, crownOnHead: true, lunge: 1.15, auraY: 0.95, auraSize: 2.9 },
-	slime: { name: 'Slime Cube', dist: 4.4, scale: 1.1, crownOnHead: false, lunge: 1.0, auraY: 0.9, auraSize: 2.5 },
-	ogre: { name: 'Green Ogre', dist: 5.0, scale: 0.9, crownOnHead: true, lunge: 0.9, auraY: 1.6, auraSize: 3.0 },
-	wizard: { name: 'Skeleton Wizard', dist: 4.65, scale: 1.0, crownOnHead: true, lunge: 0.95, auraY: 1.5, auraSize: 2.8 },
-	mimic: { name: 'Mimic Chest', dist: 4.35, scale: 1.14, crownOnHead: true, lunge: 1.0, auraY: 1.0, auraSize: 2.6 },
+	skeleton: { name: 'Skeleton Warrior', dist: 4.55, scale: 1.0, crownOnHead: true, lunge: 0.95, centerY: 1.3 },
+	rat: { name: 'Giant Rat', dist: 4.45, scale: 1.08, crownOnHead: true, lunge: 0.95, centerY: 1.0 },
+	spider: { name: 'Black Spider', dist: 5.0, scale: 0.86, crownOnHead: true, lunge: 1.15, centerY: 0.95 },
+	slime: { name: 'Slime Cube', dist: 4.4, scale: 1.1, crownOnHead: false, lunge: 1.0, centerY: 0.9 },
+	ogre: { name: 'Green Ogre', dist: 5.0, scale: 0.9, crownOnHead: true, lunge: 0.9, centerY: 1.6 },
+	wizard: { name: 'Skeleton Wizard', dist: 4.65, scale: 1.0, crownOnHead: true, lunge: 0.95, centerY: 1.5 },
+	mimic: { name: 'Mimic Chest', dist: 4.35, scale: 1.14, crownOnHead: true, lunge: 1.0, centerY: 1.0 },
 };
 
 export const MONSTER_IDS = ['skeleton', 'rat', 'spider', 'slime', 'ogre', 'wizard', 'mimic'];
@@ -274,8 +277,8 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 	camera.addChild(shieldRig);
 	camera.addChild(swordRig);
 	// Blade pivot sits at the grip (model origin).
-	const SWORD_SCALE = 0.28;
-	const SHIELD_SCALE = 0.3;
+	const SWORD_SCALE = 0.322;
+	const SHIELD_SCALE = 0.345;
 
 	/* ---- monster management -------------------------------------------- */
 	let actor = null;
@@ -290,11 +293,9 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 	function spawnMonster(id, isBoss) {
 		clearMonster();
 		const cfg = MONSTERS[id];
+		// One plain vertex-painted material. The attack / opening cues live on
+		// the HUD buttons (and in the audio), never as a tint on the monster.
 		const mat = createUnlitMaterial({});
-		// A flat additive pass on the same geometry: the telegraph "shine" is
-		// painted light added over the monster, so it reads blue/red on any
-		// palette. It is invisible (black) while the monster is neutral.
-		const glowMat = createUnlitMaterial({ tint: [0, 0, 0], additive: true, fog: true, gamma: false, vertexColors: false });
 		const { meshes, crown } = getModelMeshes(device, id);
 		const root = new Entity(`monster_${id}`);
 		const rig = new Entity('rig');
@@ -303,7 +304,7 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 		for (const m of meshes) {
 			const e = new Entity(m.name);
 			e.addComponent('render', {
-				meshInstances: [new MeshInstance(m.mesh, mat), new MeshInstance(m.mesh, glowMat)],
+				meshInstances: [new MeshInstance(m.mesh, mat)],
 				castShadows: false, receiveShadows: false,
 			});
 			e.setLocalPosition(m.pivot[0], m.pivot[1], m.pivot[2]);
@@ -311,17 +312,6 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 			parts[m.name] = e;
 		}
 		app.root.addChild(root);
-
-		// soft additive halo that carries the blue / red telegraph
-		const auraMat = createUnlitMaterial({ tint: [0.2, 0.2, 0.2], additive: true, fog: false });
-		const aura = new Entity('aura');
-		aura.addComponent('render', {
-			meshInstances: [new MeshInstance(glowMesh, auraMat)], castShadows: false, receiveShadows: false,
-		});
-		aura.setLocalPosition(0, cfg.auraY, 1.15);
-		aura.setLocalScale(cfg.auraSize, cfg.auraSize, 1);
-		aura.enabled = false;
-		rig.addChild(aura);
 
 		// the final monster wears the crown
 		if (isBoss) {
@@ -344,7 +334,7 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 		}
 
 		actor = {
-			id, cfg, isBoss, mat, glowMat, auraMat, aura, root, rig, parts,
+			id, cfg, isBoss, mat, root, rig, parts,
 			state: 'enter', stateT: 0, blocked: false, hitFlash: 0, time: rng() * 10,
 			phase: rng() * Math.PI * 2, lunge: cfg.lunge, scale: cfg.scale,
 		};
@@ -357,26 +347,6 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 		actor.state = state;
 		actor.stateT = 0;
 		if (state === 'recover') { actor.blocked = !!opts.blocked; }
-	}
-
-	function setGlowTint(mode, amount, hit) {
-		if (!actor) { return; }
-		let r = 1, g = 1, b = 1;
-		let gr = 0, gg = 0, gb = 0;
-		if (mode === 'blue') {
-			r = 1 - 0.35 * amount; g = 1 - 0.05 * amount; b = 1 + 0.9 * amount;
-			gr = 0.07 * amount; gg = 0.28 * amount; gb = 0.85 * amount;
-		} else if (mode === 'red') {
-			r = 1 + 0.95 * amount; g = 1 - 0.62 * amount; b = 1 - 0.7 * amount;
-			gr = 0.5 * amount; gg = 0.03 * amount; gb = 0.02 * amount;
-		} else if (mode === 'white') {
-			r = g = b = 1 + 0.8 * amount;
-			gr = gg = gb = 0.5 * amount;
-		}
-		r += 1.3 * hit; g += 1.3 * hit; b += 1.4 * hit;
-		gr += 0.45 * hit; gg += 0.45 * hit; gb += 0.45 * hit;
-		setMaterialTint(actor.mat, r, g, b);
-		setMaterialTint(actor.glowMat, gr, gg, gb);
 	}
 
 	/* ---- actor animation ----------------------------------------------- */
@@ -393,7 +363,7 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 		let rx = 0, ry = 0, rz = 0;           // rig rotation, degrees
 		let sx = 1, sy = 1, sz = 1;
 		let headYaw = 0, headPitch = 0, tongue = 0;
-		let glowMode = 'none', glow = 0;
+		let dieFlash = 0;                     // white flash while falling (no colour cues)
 		let rootZ = -a.cfg.dist;
 		const isMimic = a.id === 'mimic';
 		const bob = Math.sin(t * 2.3 + a.phase);
@@ -422,8 +392,6 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 				z = -0.46 * e;
 				rx = -11 * e;
 				y = 0.05 * e;
-				glowMode = 'blue';
-				glow = clamp01(p / 0.09) * (0.8 + 0.2 * Math.sin(t * 34));
 				headYaw = Math.sin(t * 24) * 2.4 * e;
 				headPitch = isMimic ? -7 - 30 * e : -4 * e;
 				break;
@@ -435,8 +403,6 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 				rx = -11 + 35 * e;
 				sz = 1 + 0.08 * e;
 				sy = 1 - 0.05 * e;
-				glowMode = 'blue';
-				glow = 1;
 				headPitch = isMimic ? -37 - 14 * e : 6 * e;
 				break;
 			}
@@ -449,13 +415,9 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 					z = -0.26 * (1 - e);
 					rx = -9 * (1 - e);
 					x = Math.sin(p * 56) * 0.035 * (1 - k);
-					glowMode = 'blue';
-					glow = Math.max(0, 1 - p / 0.14);
 				} else {
 					z = a.lunge * (1 - e);
 					rx = 24 * (1 - e);
-					glowMode = 'blue';
-					glow = Math.max(0, 0.5 - p * 2.2);
 				}
 				headPitch = isMimic ? -7 : 0;
 				break;
@@ -468,8 +430,6 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 				ry = 7 * Math.sin((p / 0.52) * Math.PI * 2 + 0.7) * ramp;
 				rx = 5 * ramp;
 				y = bob * 0.025;
-				glowMode = 'red';
-				glow = (0.82 + 0.18 * Math.sin(t * 22)) * ramp;
 				headPitch = isMimic ? -8 - 30 * (0.5 + 0.5 * wob) * ramp : Math.sin(t * 3.1) * 2;
 				tongue = isMimic ? 10 * Math.sin(t * 7) : 0;
 				break;
@@ -477,8 +437,6 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 			case 'gap': {
 				const k = clamp01(p / T.gap);
 				rx = 5 * (1 - k);
-				glowMode = 'red';
-				glow = 0.5 * (1 - k);
 				headPitch = isMimic ? -7 : 0;
 				tongue = 0;
 				break;
@@ -492,8 +450,7 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 				ry = 60 * e;
 				const s = 1 - 0.45 * e;
 				sx *= s; sy *= s; sz *= s;
-				glowMode = 'white';
-				glow = Math.max(0, 1 - k * 1.3);
+				dieFlash = Math.max(0, 1 - k * 1.3);
 				break;
 			}
 			default: break;
@@ -509,20 +466,11 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 		if (a.parts.head) { a.parts.head.setLocalEulerAngles(headPitch, headYaw, 0); }
 		if (a.parts.tongue) { a.parts.tongue.setLocalEulerAngles(tongue, 0, Math.sin(t * 5.3) * 6); }
 
-		setGlowTint(glowMode, glow, a.hitFlash);
-
-		// additive halo
-		const auraOn = glow > 0.02;
-		a.aura.enabled = auraOn;
-		if (auraOn) {
-			let ar = 0, ag = 0, ab = 0;
-			if (glowMode === 'blue') { ar = 0.25 * glow; ag = 0.62 * glow; ab = 1.6 * glow; }
-			else if (glowMode === 'red') { ar = 1.55 * glow; ag = 0.26 * glow; ab = 0.15 * glow; }
-			else { ar = ag = ab = 1.0 * glow; }
-			setMaterialTint(a.auraMat, ar, ag, ab);
-			const w = 1 + 0.06 * Math.sin(t * 21);
-			a.aura.setLocalScale(a.cfg.auraSize * w, a.cfg.auraSize * w, 1);
-		}
+		// The only tint a monster ever gets is a neutral white flash when a
+		// sword hit lands or while it falls. Attacking and openings are left
+		// untinted -- those cues live on the HUD buttons.
+		const flash = a.hitFlash * 1.3 + dieFlash * 0.9;
+		setMaterialTint(a.mat, 1 + flash, 1 + flash, 1 + flash * 1.06);
 	}
 
 	/* ---- first-person pose --------------------------------------------- */
@@ -571,7 +519,7 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 			}
 		}
 		const shieldX = -Math.min(hw - 0.105, 0.52);
-		const shieldY = -Math.min(hh * 0.42, 0.3) + breath * 0.006 + sUp * 0.07;
+		const shieldY = -Math.min(hh * 0.38, 0.28) + breath * 0.006 + sUp * 0.07;
 		shieldRig.setLocalPosition(shieldX + sUp * 0.07, shieldY, -depth - sUp * 0.04);
 		shieldRig.setLocalEulerAngles(-4 + sUp * 3 + breath * 1.2, 18 - sUp * 28, -8 + sUp * 10 + breath * 0.8);
 		const sScale = SHIELD_SCALE * (1 + sUp * 0.07 + shieldFlash * 0.06);
@@ -603,9 +551,9 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 			}
 		}
 		const swordX = Math.min(hw - 0.085, 0.52);
-		const swordY = -Math.min(hh * 0.4, 0.3) + breath * 0.007;
+		const swordY = -Math.min(hh * 0.38, 0.29) + breath * 0.007;
 		swordRig.setLocalPosition(swordX + ox * 0.8, swordY + oy * 0.8, -depth + oz - 0.02);
-		swordRig.setLocalEulerAngles(10 + srx + breath * 1.4, -22 + sry, -13 + srz + breath * 1.0);
+		swordRig.setLocalEulerAngles(10 + srx + breath * 1.4, -22 + sry, -11 + srz + breath * 1.0);
 		swordRig.setLocalScale(SWORD_SCALE, SWORD_SCALE, SWORD_SCALE);
 		const wf = 0.55 * flash;
 		setMaterialTint(swordMat, 1 + wf * 1.2, 1 + wf * 1.25, 1 + wf * 1.4);
@@ -657,7 +605,7 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 			if (!actor) { return; }
 			actor.hitFlash = 1;
 			const mz = -actor.cfg.dist + 0.85 + (actor.state === 'lunge' ? 0.4 : 0);
-			const my = 1.15 + actor.cfg.auraY * 0.35;
+			const my = 1.15 + actor.cfg.centerY * 0.35;
 			spawnBurst(power ? particleMats.gold : particleMats.white, 0, my, mz, double ? 12 : 7, {
 				speed: double ? 3.2 : 2.3, up: 1.7, size: 0.105, life: 0.5, biasZ: 1.2,
 			});
@@ -670,7 +618,7 @@ export async function createScene(canvas, { rng = Math.random } = {}) {
 		monsterDeath() {
 			if (!actor) { return; }
 			const mz = -actor.cfg.dist + 0.8;
-			const my = actor.cfg.auraY;
+			const my = actor.cfg.centerY;
 			spawnBurst(particleMats.white, 0, my, mz, 12, { speed: 3.4, up: 2.0, size: 0.12, life: 0.65 });
 			spawnBurst(particleMats.gold, 0, my + 0.1, mz, 10, { speed: 2.8, up: 2.4, size: 0.1, life: 0.8, grav: -3 });
 		},
