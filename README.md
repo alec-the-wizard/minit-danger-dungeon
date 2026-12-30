@@ -1,171 +1,113 @@
-# minit-template-playcanvas
+# Danger Dungeon ⚔️🛡️
 
-> **Learn page:** [PlayCanvas on Minit](https://minit.studio/docs/playcanvas) — the official guide this template implements.
+A one-minute first-person dungeon gauntlet for [Minit Games](https://minit.studio),
+built with the [PlayCanvas](https://playcanvas.com) engine, Vite and the official
+[`@minit-games/sdk`](https://www.npmjs.com/package/@minit-games/sdk).
 
-A complete, working Minit game on the [PlayCanvas](https://playcanvas.com)
-engine, built with Vite and the official
-[`@minit-games/sdk`](https://www.npmjs.com/package/@minit-games/sdk). Same game
-as the Defold, Godot, Unity and vanilla templates, in 3D.
+Stand in a torch-lit fantasy corridor with a shield floating at your left and a
+sword at your right. Three monsters come at you one after another, drawn from
+seven with the post's **seed**. Each one cycles through the same tells:
 
-**The game.** A ball sits on the grass. Tap it and it bounces, and every tap
-scores. Hit it again in mid-air to build a rally; let it land and the rally
-resets. A 30 second clock ends the run and posts the result -- the host owns
-what happens either side of a run, so the game never asks the player to end it.
+- **Blue shine + leans back + lunges** → tap the blue **shield** button to block.
+  A blocked lunge empowers your next sword hit (+50% damage).
+- **Red shine + looks around, distracted** → tap the red **sword** button for an
+  opening strike (+50% damage). Stacked with the block bonus that is **double
+  damage** (10 → 15 → 20 per hit).
+- Sword hits always land, even in idle or while the monster is attacking — they
+  just deal less than a well-timed opening strike.
+- If a lunge gets through, you are knocked back, the screen flashes red and you
+  lose **1.5 seconds**. Each monster has 140 health; after each falls a
+  "Level Up!" flashes and the next enters. The third wears a golden crown.
+
+No score and no timer are shown while playing. The run ends when all three
+monsters fall or at the 90 second hard stop. The final score depends only on
+the clear time: **100 points at 90 s**, rising geometrically (×10 per 20 s
+saved) to **100,000 at 30 s**, clamped. The tuning makes a clean run take
+roughly 48–60 s, so the 30 s ceiling is intentionally out of reach.
 
 ```bash
 npm install
 npm run dev        # local dev server
-npm run package    # build, verify, and write dist/minit-template-playcanvas.zip
+npm run gen:music  # re-synthesise src/assets/music.js
+npm run package    # build, verify offline + audio, write dist/danger-dungeon.zip
 ```
 
-Upload `dist/minit-template-playcanvas.zip` at
-[minit.studio](https://minit.studio).
+Upload `dist/danger-dungeon.zip` at [minit.studio](https://minit.studio).
+Everything in `tools/` needs Node 22+ and a Chromium-based browser (Chrome or
+Edge; set `CHROME` to override). On Windows use `cmd` or `node tools/package.mjs`
+directly if PowerShell blocks `npm.ps1`.
 
-## Tools and configuration
+## Config (per post)
 
-Everything in `tools/` needs **Node 22 or newer** and a Chromium-based browser.
-There is nothing else to install — the scripts use only Node built-ins.
-
-**The browser.** The audio gate drives a real browser over the DevTools
-protocol, so it needs one present. It takes the first that exists on disk, which
-on most machines means there is nothing to configure:
-
-| OS | Tried, in order |
-|---|---|
-| macOS | Google Chrome, Microsoft Edge, Chromium |
-| Windows | Google Chrome, Microsoft Edge *(Edge ships with Windows)* |
-| Linux | `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, `microsoft-edge` |
-
-Set `CHROME` to override it with any Chromium build. On macOS and Linux:
-
-```bash
-CHROME="/path/to/chrome" npm run package
-```
-
-and on Windows, from `cmd`:
-
-```
-set CHROME=C:\path\to\msedge.exe
-npm run package
-```
-
-If none is found the run stops immediately and lists every path it tried.
-Opera is deliberately *not* tried: it is Chromium, but several builds refuse
-remote debugging and then fail exactly like a missing browser.
-
-### On Windows, use `cmd` rather than PowerShell
-
-PowerShell's execution policy blocks `npm.ps1`, so any `npm run …` fails with
-*"running scripts is disabled on this system"* before this template runs at all.
-That is a Windows security setting rather than anything here, and you do not
-need to weaken it — use `cmd`, or call Node directly:
-
-```
-node tools/package.mjs
-```
-## Layout
-
-```
-index.html            page shell + the audio repair — read the comments
-src/main.js           SDK lifecycle, scoring, HUD — the part worth copying
-src/scene.js          the 3D scene: camera, light, ground, ball, physics
-src/audio.js          one AudioContext: the music loop and synthesised effects
-src/assets/music.js   generated — the loop, as inlined mu-law bytes
-public/meta.json      title, controls, logic, description, config knobs
-public/THIRD-PARTY-NOTICES.txt
-tools/                build, validation, and the offline + audio gates
-```
-
-`public/` is copied verbatim to the root of `dist/`, which puts `meta.json` and
-the notices at the root of the ZIP where the console reads them.
-
-## The three calls that matter
-
-A Minit drop is one session: load → play → result. No title screen, no "tap to
-begin", no replay menu — the host owns both ends.
-
-| Call | When | Where |
-| --- | --- | --- |
-| `initializeSDK()` | once, at startup | `src/main.js` top |
-| `loadingDone()` | the first interactive frame is on screen | in the update handler |
-| `reportResult(score, { flavorText, userData })` | once, when the run ends | `endGame()` |
-
-## Config values
-
-Declared in `public/meta.json`, read with `getConfigValue`. **Always strings**,
-including `"false"` — coerce every one.
+Declared in `public/meta.json`, read with `getConfigValue` (always strings):
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `pointsPerTap` | number, 1–100 | `10` | Points per tap on the ball |
-| `sound` | boolean | `true` | Sound effects |
+| `seed` | number, 0–999999 | `1` | Picks which three of the seven monsters appear (and cosmetic scene randomness) |
+| `sound` | boolean | `true` | Synthesised sound effects |
 | `music` | boolean | `true` | Background music loop |
 
 ```
-http://localhost:5173/?pointsPerTap=25&music=false
+http://localhost:5173/?seed=7&sound=false
 ```
 
-## Audio
+`?tutorial=1` / `?tutorial=0` force the first-time tutorial overlay on or off
+(`?hasPlayedGame=true` simulates a returning player).
 
-Identical to the other templates, and identically load-bearing — the repair is
-inline at the top of `index.html`. The app replaces every game's `AudioContext`
-with a subclass whose `destination` is a mute gain it owns, seeded at `0`, then
-states the real volume. Two defects can stop that landing (both DROP-8164): on
-iOS the volume message is thrown away by an opaque origin, and the volume is
-stated only once at document load, so a context created later is born into a
-`0` nobody chose. An explicit `0` is honoured; a `0` we were never addressed
-about is repaired after a real gesture.
-
-`npm run package` will not produce a ZIP for a silent build:
+## Layout
 
 ```
-host never states a volume : 0.22650  (must be audible)
-host explicitly mutes      : 0.00000  (must be silent)
+index.html                 page shell, HUD markup + CSS, Minit audio repair
+src/main.js                SDK lifecycle, fight logic, scoring, tutorial, input
+src/scene.js               PlayCanvas scene: corridor, monsters, viewmodels, FX
+src/audio.js               AudioContext, inlined music loop, synthesised SFX
+src/hud.js                 monster health bar, buttons, damage flash
+src/models.js              unpack the Blender-exported meshes into PlayCanvas
+src/assets/models.js       generated low-poly vertex-painted mesh data
+src/assets/music.js        generated music loop (mu-law base64)
+blender/build_models.py    Blender generator: geometry, vertex paint, export
+blender/render_preview.py  quick unlit contact sheets of the generated models
+blender/danger-dungeon.blend  saved result of running build_models.py
+tools/gen-music.mjs        composes "Corridor of Bones" and writes music.js
+tools/                     build, validation, offline + audio gates
+public/meta.json           title, controls, logic, description, config
 ```
 
-## Two PlayCanvas gotchas this template already stepped in
+## Models & rendering
 
-**The light type is a string.** `addComponent('light', { type: ... })` wants
-`'directional'`, not the `LIGHTTYPE_DIRECTIONAL` constant. Passing the enum
-leaves `light._type` invalid and the renderer throws inside its own light
-gathering, every frame:
+Every model — the seven monsters, the shield and sword, the crown, the
+corridor, props and torches — is generated in **Blender** by
+`blender/build_models.py` out of low-poly primitives (PS1/N64 flavoured) and
+**painted with vertex colours**: light shades on top, dark shades on the bottom
+and a smooth gradient in between, with a per-face shading term. The script
+saves `blender/danger-dungeon.blend` and writes `src/assets/models.js`
+(base64-packed int16 positions + RGB corner colours).
 
-```
-TypeError: Cannot read properties of undefined (reading 'push')
-    at get splitLights
-    at collectDirectionalShadowLights
-```
+The game renders every mesh **unlit** (`useLighting = false`, vertex colours
+drive `emissive`). There are no lights and no shadows anywhere — the paint is
+the lighting. Torch glow is painted into the wall and floor vertex colours; the
+blue and red monster telegraphs are additive light passes over the same meshes.
 
-The scene still draws — lit by ambient alone — so it looks like a lighting
-setup that needs tuning rather than an exception. Moving the light or raising
-its intensity changes nothing, and so does adding a second, correct light: the
-first one poisons the pass. Check the console before touching the values.
+Music and all sound effects are original and synthesised in code — nothing is
+downloaded or fetched at runtime; assets are bundled.
 
-**`new Application(...)` costs about 800 KB.** The all-in-one constructor
-registers every component system and resource handler that exists, none of
-which Rollup can then drop: 2.3 MB. Declaring only the systems the scene uses,
-via `AppBase` + `AppOptions`, builds the same game at 1.54 MB. The trade is
-that `createGraphicsDevice` is async, and top-level `await` is not available at
-the Safari 15 target — hence the `boot()` wrapper in `src/main.js`.
+## The three SDK calls that matter
 
-## Platform rules this template is built around
+| Call | When | Where |
+| --- | --- | --- |
+| `initializeSDK()` | once, at startup | `src/main.js` |
+| `loadingDone()` | first interactive frame is on screen | update handler in `src/main.js` |
+| `reportResult(score, { flavorText, userData })` | once, when the run ends | `finish()` in `src/main.js` |
 
-Most are enforced by `tools/check-meta.mjs` on every build.
+The first-time tutorial uses the SDK overlay (`shouldShowTutorial()` +
+`createTutorialOverlay`) with a pointing finger and highlight ring on the
+shield button during the first blue wind-up, then on the sword button when the
+red opening appears — no dialog or text box. Returning players never see it.
 
-- **Relative asset paths** (`base: './'`). Vite's default absolute `/assets/...`
-  resolves to nothing under the app's custom scheme and the page loads blank.
-- **No `crossorigin`** on the entry script — its CORS check cannot pass on an
-  opaque origin, and the script silently never runs.
-- **No network.** The forbidden-API sweep runs against `src/`, not the bundle:
-  PlayCanvas ships its own asset loader containing both `fetch` and
-  `XMLHttpRequest`, so grepping the bundle would fail every engine-based game
-  while proving nothing. `tools/verify-offline.mjs` measures what the running
-  game actually requests instead, and fails on anything off-origin.
-- **Touch only.** Pointer events throughout, tap targets past 44 px, no hover
-  and no keyboard.
-- **Portrait, any aspect ratio.** Nothing is hardcoded — the horizon and the
-  ball's side and ceiling limits are projected from the camera every frame,
-  because how much world fits on screen depends on the field of view, the
-  ball's distance and the viewport shape, not on a percentage.
-- **Size.** 1.54 MB, 553 KB zipped. Over the "well under 1 MB" guidance and far
-  under the 5 MB ceiling; a 3D engine costs what it costs.
+## Platform notes
+
+The template's rules still hold: pinned viewport meta (`maximum-scale=1,
+user-scalable=no`), no `metaTags: true`, relative asset paths, no network, no
+`crossorigin`, touch-only input via pointer events, and the inline audio repair
+at the top of `index.html`. `npm run package` runs the pre-flight metadata
+check, the offline request check and the audio-gate check before zipping.

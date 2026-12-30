@@ -1,5 +1,5 @@
-/* ==========================================================================
-   Lifecycle and scoring.
+﻿/* ==========================================================================
+   Danger Dungeon -- lifecycle, fight logic, HUD wiring and tutorial.
 
    The host wraps every game in the same three-call contract:
 
@@ -9,186 +9,479 @@
 
    A Minit drop is one session: load, play, result. No title screen, no "tap to
    begin", no replay menu -- the host owns both ends.
+
+   How the fight works
+   -------------------
+   The player faces three monsters, one after another, drawn from the seven
+   models with the post's `seed`. Each monster cycles through:
+
+     idle -> windup (leans back, shines BLUE) -> lunge (towards the player)
+          -> recover -> opening (looks around, shines RED) -> gap -> idle
+
+   * Tap SHIELD while the monster is in windup or lunge: the attack is blocked,
+     and the next sword hit deals +50% damage.
+   * Tap SWORD at any time: it always lands (10 base damage). During the red
+     opening it deals +50%, and stacked with a block bonus that doubles it.
+   * Let a lunge land and the player is knocked back, loses 1.5 seconds and the
+     screen flashes red.
+   * Each monster has 140 health. When one falls, "Level Up!" flashes and the
+     next enters; the third one wears a crown.
+
+   The clock is capped at 90 seconds. The final score depends only on how fast
+   the challenge was cleared: 100 points at 90 seconds, rising geometrically
+   to 100,000 at 30 seconds (clamped). The tuning makes the fastest possible
+   clean run about 48 seconds, comfortably above the 35 second floor, so the
+   30 second ceiling stays out of reach. No score and no timer are shown
+   in-game.
    ========================================================================== */
+import { initializeSDK, getConfigValue, reportResult, loadingDone } from '@minit-games/sdk';
 import {
-	initializeSDK, getConfigValue, reportResult, loadingDone,
-} from '@minit-games/sdk';
-import {
-	createHeaderBar, showPositiveFeedback, showNeutralFeedback, preloadFeedbackFont,
-	spawnRewards, shouldShowTutorial, createTutorialOverlay,
+	showPositiveFeedback, showNegativeFeedback, preloadFeedbackFont,
+	shouldShowTutorial, createTutorialOverlay,
 } from '@minit-games/sdk/ui';
 
-import { createScene } from './scene.js';
+import { createScene, MONSTERS, MONSTER_IDS } from './scene.js';
 import { createAudio } from './audio.js';
+import { createHud } from './hud.js';
 
 initializeSDK();
 
 /* ---- config ----------------------------------------------------------
-   Config values always arrive as strings -- the host appends every declared
-   key to the game URL. Coerce, and keep a default so `npm run dev` and a
-   direct URL still work. The keys and their bounds are declared in
-   public/meta.json; the two must stay in step. */
-const POINTS_PER_TAP = Math.max(1, Number(getConfigValue('pointsPerTap', '10')) || 10);
-const SOUND_ON = getConfigValue('sound', 'true') === 'true';
-const MUSIC_ON = getConfigValue('music', 'true') === 'true';
+   Config values always arrive as strings. `seed` decides which three of the
+   seven monsters appear (and the cosmetic randomness of the scene); `sound`
+   and `music` toggle the two audio buses. */
+const SEED = String(getConfigValue('seed', '1') ?? '1');
+const SOUND_ON = getConfigValue('sound', 'true') !== 'false';
+const MUSIC_ON = getConfigValue('music', 'true') !== 'false';
+
+/* ---- deterministic randomness ---------------------------------------- */
+function makeRng(text) {
+	let h = 1779033703 ^ text.length;
+	for (let i = 0; i < text.length; i++) {
+		h = Math.imul(h ^ text.charCodeAt(i), 3432918353);
+		h = (h << 13) | (h >>> 19);
+	}
+	let a = h >>> 0;
+	return function next() {
+		a = (a + 0x6d2b79f5) | 0;
+		let t = Math.imul(a ^ (a >>> 15), 1 | a);
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+	};
+}
+
+/** Fisher-Yates with the seeded RNG: three distinct monsters, in order. */
+function pickTeam(seedText) {
+	const rng = makeRng(`${seedText}|team`);
+	const pool = MONSTER_IDS.slice();
+	for (let i = pool.length - 1; i > 0; i--) {
+		const j = Math.floor(rng() * (i + 1));
+		[pool[i], pool[j]] = [pool[j], pool[i]];
+	}
+	return pool.slice(0, 3);
+}
+
+/* ---- tuning ----------------------------------------------------------- */
+const MAX_HP = 140;
+const BASE_DAMAGE = 10;
+const SWORD_COOLDOWN = 1.40;     // seconds between sword swings
+const HIT_PENALTY = 1.5;         // seconds lost when the monster lands a lunge
+const MAX_TIME = 90;             // hard stop
+const DUR = {
+	enter: 0.70, idle: 0.60, windup: 0.50, lunge: 0.20,
+	recover: 0.45, recBlocked: 0.50, opening: 1.00, gap: 0.12, dying: 0.62,
+};
+const TARGETABLE = new Set(['idle', 'windup', 'lunge', 'recover', 'opening', 'gap']);
+
+/**
+ * Final score from the elapsed run time (seconds, penalties included):
+ * 100 points at 90 s, 100,000 at 30 s, ten times more for every 20 s saved.
+ * Outside 30..90 s the value is clamped.
+ */
+function scoreForTime(seconds) {
+	if (!(seconds > 30)) { return 100000; }
+	if (seconds >= MAX_TIME) { return 100; }
+	return Math.max(100, Math.min(100000, Math.round(100 * Math.pow(10, (MAX_TIME - seconds) / 20))));
+}
 
 const canvas = document.getElementById('application-canvas');
-
-/* How long a run lasts. The host owns everything either side of the run, so
-   the game ends itself on a clock rather than offering a button to press --
-   a drop is one session, and asking the player to declare it over is a menu
-   by another name. */
-const ROUND_SECONDS = 30;
-
+const hud = createHud();
 const audio = createAudio({ sound: SOUND_ON, music: MUSIC_ON });
-
-let score = 0;
-let rally = 0;          // taps since the ball last touched the grass
-let bestRally = 0;
-let taps = 0;
-let bounces = 0;
-let finished = false;
-
-/* ---- HUD -------------------------------------------------------------
-   Layout only: position with y/padding, Score on the right, secondary stats
-   on the left. The SDK ships the styling and it is meant to look the same
-   across drops, so no colours or sizes are passed. */
-const header = createHeaderBar({ y: 28, padding: 22 });
-const timePanel = header.addPanel({ label: 'Time', value: ROUND_SECONDS });
-const scorePanel = header.addPanel({ label: 'Score', value: 0, align: 'right' });
+const rng = makeRng(`${SEED}|scene`);
+const team = pickTeam(SEED);
 
 preloadFeedbackFont();
 
-/* Creating the graphics device is asynchronous, and top-level await is not
-   available at the Safari 15 target this builds for, so the rest of startup
-   lives in here. */
+/* ---- game state ------------------------------------------------------- */
+const state = {
+	phase: 'boot',
+	phaseT: 0,
+	elapsed: 0,
+	monsterIndex: 0,
+	team,
+	hp: MAX_HP,
+	blockBonus: false,
+	swordCd: 0,
+	blockedThisAttack: false,
+	stats: { blocks: 0, doubleHits: 0, hitsTaken: 0, kills: 0 },
+	finished: false,
+	win: false,
+	result: null,
+};
+
+let scene = null;
+let app = null;
+let ready = false;
+let paused = false;
+
+/* ---- tutorial: gesture hints through the Minit SDK overlay ------------
+   First-time players only. No dialog and no text box: a pointing finger and
+   a highlight ring sit on the shield button while the first monster winds up,
+   then move to the sword button when it glows red. Once both moves have been
+   tried (or after a few cycles) the overlay disappears for the rest of the
+   run. `shouldShowTutorial()` gates it on the host's returning-player flag. */
+let tut = null;
+
+function tutorialInit() {
+	if (!shouldShowTutorial()) { return; }
+	try {
+		tut = {
+			overlay: createTutorialOverlay({ container: document.body }),
+			cycles: 0, blockDone: false, strikeDone: false,
+			showing: null, finger: null, highlight: null,
+		};
+	} catch { tut = null; }
+}
+
+function tutorialShow(target) {
+	if (!tut) { return; }
+	const c = hud.buttonCenter(target);
+	if (!tut.highlight) {
+		tut.highlight = tut.overlay.highlight({ x: c.x, y: c.y, radius: c.radius + 10, periodMs: 900 });
+	} else {
+		tut.highlight.setPosition(c.x, c.y);
+	}
+	if (!tut.finger) {
+		tut.finger = tut.overlay.showFinger({ x: c.x, y: c.y, direction: 'down', gesture: 'tap' });
+	} else {
+		tut.finger.setPosition(c.x, c.y);
+	}
+	try { tut.finger.restartGesture(); } catch { /* optional */ }
+	tut.showing = target;
+}
+
+function tutorialHide() {
+	if (!tut || !tut.showing) { return; }
+	if (tut.finger) { tut.finger.remove(); tut.finger = null; }
+	if (tut.highlight) { tut.highlight.remove(); tut.highlight = null; }
+	tut.showing = null;
+}
+
+function tutorialEnd() {
+	if (!tut) { return; }
+	tutorialHide();
+	try { tut.overlay.destroy(); } catch { /* already gone */ }
+	tut = null;
+}
+
+function tutorialUpdate() {
+	if (!tut || !tut.showing) { return; }
+	const c = hud.buttonCenter(tut.showing);
+	if (tut.finger) { tut.finger.setPosition(c.x, c.y); }
+	if (tut.highlight) { tut.highlight.setPosition(c.x, c.y); }
+}
+
+function tutorialOnWindup() {
+	if (!tut) { return; }
+	tut.cycles++;
+	if (tut.cycles > 5) { tutorialEnd(); return; }
+	if (!tut.blockDone) { tutorialShow('shield'); }
+}
+
+function tutorialOnBlocked() {
+	if (!tut) { return; }
+	tut.blockDone = true;
+	if (tut.showing === 'shield') { tutorialHide(); }
+}
+
+function tutorialOnOpening() {
+	if (!tut || tut.strikeDone) { return; }
+	if (!tut.blockDone && tut.cycles < 2) { return; }   // let them try the shield first
+	tutorialShow('sword');
+}
+
+function tutorialOnOpeningEnd() {
+	if (tut && tut.showing === 'sword') { tutorialHide(); }
+}
+
+function tutorialOnStrike() {
+	if (!tut) { return; }
+	tut.strikeDone = true;
+	tutorialEnd();
+}
+
+/* ---- phases ----------------------------------------------------------- */
+function enterPhase(next) {
+	state.phase = next;
+	state.phaseT = 0;
+	if (scene) { scene.setMonsterState(next); }
+}
+
+function beginMonster(index) {
+	state.monsterIndex = index;
+	const id = state.team[index];
+	const isBoss = index === 2;
+	state.hp = MAX_HP;
+	state.blockBonus = false;
+	state.blockedThisAttack = false;
+	state.swordCd = 0;
+	state.phase = 'enter';
+	state.phaseT = 0;
+	hud.reset(MAX_HP);
+	hud.showBar(true);
+	hud.cueShield(false);
+	hud.cueSword(false);
+	scene.spawnMonster(id, isBoss);
+	scene.setMonsterState('enter');
+	audio.rumble();
+}
+
+function playerStruck() {
+	// The monster's lunge landed: pushed back, red flash, time lost.
+	state.elapsed += HIT_PENALTY;
+	state.stats.hitsTaken++;
+	state.blockedThisAttack = false;
+	hud.cueShield(false);
+	hud.flashDamage();
+	hud.shakeSkull();
+	scene.playerHit();
+	audio.hurt();
+	showNegativeFeedback('Hit! +1.5s', 950);
+	// The penalty itself can push the clock to the 90 second stop.
+	if (state.elapsed >= MAX_TIME) {
+		state.elapsed = MAX_TIME;
+		finish(false);
+		return;
+	}
+	enterPhase('recover');
+}
+
+function defeatMonster() {
+	state.stats.kills++;
+	state.phase = 'dying';
+	state.phaseT = 0;
+	state.blockedThisAttack = false;
+	hud.cueShield(false);
+	hud.cueSword(false);
+	scene.setMonsterState('dying');
+	scene.monsterDeath();
+	audio.monsterDeath();
+	audio.levelUp();
+	showPositiveFeedback('Level Up!');
+	tutorialEnd();
+}
+
+function updateCooldownUi() {
+	hud.setSwordCooldown(state.swordCd > 0 ? state.swordCd / SWORD_COOLDOWN : 0);
+}
+
+/* ---- per-frame fight logic -------------------------------------------- */
+function stepGame(dt) {
+	if (state.finished) { return; }
+	state.elapsed += dt;
+	state.phaseT += dt;
+	state.swordCd = Math.max(0, state.swordCd - dt);
+
+	// 90 second stop. If the third monster has already taken its killing blow
+	// and is falling, let that final beat play out: the run still scores as a
+	// 90 second clear (the 100 point floor). Otherwise the clock ends the run.
+	const bossFalling = state.phase === 'dying' && state.monsterIndex >= state.team.length - 1;
+	if (state.elapsed >= MAX_TIME && !bossFalling) {
+		state.elapsed = MAX_TIME;
+		finish(false);
+		return;
+	}
+
+	switch (state.phase) {
+		case 'enter':
+			if (state.phaseT >= DUR.enter) { enterPhase('idle'); }
+			break;
+		case 'idle':
+			if (state.phaseT >= DUR.idle) {
+				state.blockedThisAttack = false;
+				enterPhase('windup');
+				audio.cueBlue();
+				hud.cueShield(true);
+				tutorialOnWindup();
+			}
+			break;
+		case 'windup':
+			if (state.phaseT >= DUR.windup) {
+				state.phase = 'lunge';
+				state.phaseT = 0;
+				scene.setMonsterState('lunge');
+			}
+			break;
+		case 'lunge':
+			if (state.phaseT >= DUR.lunge) { playerStruck(); }
+			break;
+		case 'recover':
+			if (state.phaseT >= (state.blockedThisAttack ? DUR.recBlocked : DUR.recover)) {
+				enterPhase('opening');
+				audio.cueRed();
+				hud.cueSword(true);
+				tutorialOnOpening();
+			}
+			break;
+		case 'opening':
+			if (state.phaseT >= DUR.opening) {
+				hud.cueSword(false);
+				tutorialOnOpeningEnd();
+				enterPhase('gap');
+			}
+			break;
+		case 'gap':
+			if (state.phaseT >= DUR.gap) { enterPhase('idle'); }
+			break;
+		case 'dying':
+			if (state.phaseT >= DUR.dying + 0.04) {
+				if (state.monsterIndex >= state.team.length - 1) {
+					finish(true);
+				} else {
+					hud.showBar(false);
+					beginMonster(state.monsterIndex + 1);
+				}
+			}
+			break;
+		default: break;
+	}
+}
+
+/* ---- player actions ---------------------------------------------------- */
+function doBlock() {
+	if (state.finished || !scene || state.elapsed >= MAX_TIME) { return; }
+	hud.pressShield();
+	scene.shieldRaise();
+	audio.shieldSwing();
+	if ((state.phase === 'windup' || state.phase === 'lunge') && !state.blockedThisAttack) {
+		// Successful block: the lunge is stopped, the next sword hit is boosted.
+		state.blockedThisAttack = true;
+		state.blockBonus = true;
+		state.stats.blocks++;
+		hud.cueShield(false);
+		scene.blockedFx();
+		scene.setMonsterState('recover', { blocked: true });
+		state.phase = 'recover';
+		state.phaseT = 0;
+		audio.block();
+		showPositiveFeedback('Blocked!', 620);
+		tutorialOnBlocked();
+	}
+}
+
+function doSword() {
+	if (state.finished || !scene || state.elapsed >= MAX_TIME) { return; }
+	hud.pressSword();
+	if (state.swordCd > 0) { audio.deny(); return; }
+	state.swordCd = SWORD_COOLDOWN;
+	scene.swordSwing();
+	audio.swordSwing();
+	if (!TARGETABLE.has(state.phase)) { return; }
+
+	const opening = state.phase === 'opening';
+	const hadBonus = state.blockBonus;
+	const dmg = BASE_DAMAGE * (1 + (opening ? 0.5 : 0) + (hadBonus ? 0.5 : 0));
+	state.blockBonus = false;
+	const prevHp = state.hp;
+	state.hp = Math.max(0, state.hp - dmg);
+	const isDouble = opening && hadBonus;
+	if (isDouble) { state.stats.doubleHits++; }
+
+	hud.damage(prevHp, state.hp);
+	scene.monsterHit(dmg >= 15, isDouble);
+	audio.hit(dmg >= 15);
+	if (isDouble) { showPositiveFeedback('Double Hit!', 800); }
+	if (opening) { tutorialOnStrike(); }
+	if (state.hp <= 0) { defeatMonster(); }
+}
+
+/* ---- ending the run ---------------------------------------------------- */
+function finish(win) {
+	if (state.finished) { return; }
+	state.finished = true;
+	state.win = win;
+	state.phase = 'done';
+	const t = win ? Math.min(state.elapsed, MAX_TIME) : MAX_TIME;
+	const score = scoreForTime(t);
+	const s = state.stats;
+
+	hud.resetTransient();
+	tutorialEnd();
+	if (win) { audio.victory(); } else { audio.timeUp(); }
+	audio.endMusic();
+
+	// flavorText is a session moment rendered by the host beneath the score --
+	// never the score again, and never drawn in-game (64 character cap).
+	const flavorText = win
+		? `${s.blocks} blocks · ${s.doubleHits} double hits · ${s.hitsTaken} hits taken`
+		: `Fell to the ${MONSTERS[state.team[state.monsterIndex]].name} · ${s.kills} of 3 slain`;
+	state.result = { score, time: t, win, flavorText, stats: { ...s } };
+
+	// Persisting anything non-empty retires the tutorial for this player.
+	reportResult(score, { flavorText, userData: 'played' });
+
+	// The host overlays its result screen and takes focus.
+	if (app) { app.timeScale = 0; }
+}
+
+/* ---- boot -------------------------------------------------------------- */
 async function boot() {
-	const scene = await createScene(canvas, {
-		onTap() {
-			taps++;
-			rally++;
-			if (rally > bestRally) { bestRally = rally; }
-				audio.tap();
+	scene = await createScene(canvas, { rng });
+	app = scene.app;
+	tutorialInit();
 
-			// One flying icon per point, not one per scoring event -- spawnRewards
-			// clusters big payouts into 5 / 25 / 125 denominations so the HUD stays
-			// readable. The score only moves when the icons land.
-			const at = scene.ballScreen();
-			spawnRewards(POINTS_PER_TAP, {
-				start: { x: at.x, y: at.y },
-				target: scorePanel.getPosition(),
-				onAllArrive: () => {
-					score += POINTS_PER_TAP;
-					scorePanel.setValue(score, { animate: true });
-				},
-			});
+	// Buttons: pointerdown covers touch and mouse from one path.
+	hud.shieldButton.addEventListener('pointerdown', (e) => {
+		e.preventDefault();
+		audio.unlock();
+		doBlock();
+	}, { passive: false });
+	hud.swordButton.addEventListener('pointerdown', (e) => {
+		e.preventDefault();
+		audio.unlock();
+		doSword();
+	}, { passive: false });
+	canvas.addEventListener('pointerdown', () => { audio.unlock(); }, { passive: true });
+	canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-			// Feedback belongs on moments the player feels, not on every tap.
-			if (rally === 3) { showPositiveFeedback('Rally x3!'); }
-			else if (rally === 6) { showPositiveFeedback('Rally x6!'); }
-			else if (rally >= 10 && rally % 5 === 0) { showPositiveFeedback(`Rally x${rally}!`); }
-		},
-
-		onBounce(strength) {
-			// A ball settling onto the grass produces a long tail of ever-smaller
-			// bounces; counting all of them makes the end-of-run stat meaningless.
-			if (strength > 0.12) { bounces++; }
-			audio.bounce();
-			if (rally >= 3) { showNeutralFeedback('Rally Lost'); }
-			rally = 0;
-		},
+	// Keyboard is a desktop extra; touch is the real input.
+	window.addEventListener('keydown', (e) => {
+		audio.unlock();
+		if (e.repeat) { return; }
+		if (e.code === 'ArrowLeft' || e.code === 'KeyA') { e.preventDefault(); doBlock(); }
+		else if (e.code === 'ArrowRight' || e.code === 'KeyD' || e.code === 'Space' || e.code === 'Enter') {
+			e.preventDefault();
+			doSword();
+		}
 	});
 
-	const app = scene.app;
-
-	/* ---- input -----------------------------------------------------------
-	   Pointer events cover touch and mouse from one path, so the game is testable
-	   on a desktop and correct on the phone it ships to. No hover, no keyboard --
-	   neither exists on the device this runs on. */
-	canvas.addEventListener('pointerdown', (e) => {
-		if (finished) { return; }
-		// The gesture that starts the game is also the one that unlocks audio: a
-		// context resumed outside a gesture stays suspended, and everything played
-		// into it is discarded rather than queued.
-		audio.unlock();
-		const rect = canvas.getBoundingClientRect();
-		scene.tryHit(e.clientX - rect.left, e.clientY - rect.top);
-	}, { passive: true });
-
-	/* ---- ending the run --------------------------------------------------- */
-	function endGame() {
-		if (finished) { return; }
-		finished = true;
-		timePanel.setValue(0);
-		audio.finish();
-
-		// flavorText is a session moment rendered by the host beneath the score --
-		// never the score again, and never drawn in-game.
-		const flavorText = bestRally >= 3
-			? `Best rally: ${bestRally} taps without a bounce`
-			: `${bounces} bounce${bounces === 1 ? '' : 's'} off the grass`;
-
-		// Persisting anything non-empty retires the tutorial for this player;
-		// shouldShowTutorial() reads the same slot.
-		reportResult(score, { flavorText, userData: 'played' });
-
-		// The host overlays its result screen and takes focus, so there is nothing
-		// left worth rendering.
-		app.timeScale = 0;
-	}
-
-	/* ---- tutorial ---------------------------------------------------------
-	   Gated by the host's userData: a returning player has a value stored and
-	   never sees it again. Gesture over text -- a finger on the ball says "tap
-	   this" faster than a sentence does. */
-	let tutorial = null;
-	let tutorialFinger = null;
-	if (shouldShowTutorial()) {
-		tutorial = createTutorialOverlay({ container: document.body });
-		tutorialFinger = tutorial.showFinger({ x: 0, y: 0 });
-		canvas.addEventListener('pointerdown', () => {
-			if (tutorial) { tutorial.destroy(); tutorial = null; tutorialFinger = null; }
-		}, { once: true, passive: true });
-	}
-
-	/* ---- frame -----------------------------------------------------------
-	   PlayCanvas drives its own loop, so the game hangs off its update event
-	   rather than a requestAnimationFrame of its own. */
-	let ready = false;
-	let remaining = ROUND_SECONDS;
-	let shownSecond = ROUND_SECONDS;
+	beginMonster(0);
 
 	app.on('update', (dt) => {
-		if (ready && !finished) {
-			// A looser clamp than the physics one below: sharing that 1/20 s cap
-			// makes every slow frame quietly donate time back to the player, and
-			// a 30 s round measurably overruns. This still absorbs the jump after
-			// a background, since update does not run while the page is hidden.
-			remaining -= Math.min(dt, 0.5);
-			// Only rewrite the panel on a whole-second boundary.
-			const whole = Math.max(0, Math.ceil(remaining));
-			if (whole !== shownSecond) {
-				shownSecond = whole;
-				timePanel.setValue(whole);
-				if (whole === 10) { showNeutralFeedback('10s Left!'); }
+		const d = paused ? 0 : Math.min(dt, 0.05);
+		if (d > 0 && !state.finished) {
+			stepGame(d);
+			if (!state.finished) {
+				hud.update(d);
+				updateCooldownUi();
 			}
-			if (remaining <= 0) { endGame(); }
 		}
-
-		// Clamp: a backgrounded tab returns with a huge delta, which would
-		// teleport the ball through the ground on the first frame back.
-		scene.step(Math.min(dt, 1 / 20));
-
-		if (tutorialFinger) {
-			const at = scene.ballScreen();
-			tutorialFinger.setPosition(at.x, at.y + 40);
-		}
+		if (d > 0) { scene.step(d); }
+		if (tut && tut.showing) { tutorialUpdate(); }
 
 		if (!ready) {
 			ready = true;
-			// The app holds a loading screen over the WebView until this fires, so
-			// it goes as soon as there is a real frame -- not on a timer, and never
-			// behind a start button.
+			// The app holds a loading screen until this fires.
 			loadingDone();
 		}
 	});
@@ -196,4 +489,43 @@ async function boot() {
 	app.start();
 }
 
+/* ---- small debug / test surface ---------------------------------------
+   Lets the balance and seed checks drive the real fight logic without
+   waiting on wall-clock time. Not used by gameplay. */
+const manualStep = (dt) => {
+	if (state.finished || state.phase === 'boot') { return; }
+	stepGame(dt);
+	if (!state.finished) {
+		hud.update(dt);
+		updateCooldownUi();
+	}
+	scene.step(dt);
+	if (tut && tut.showing) { tutorialUpdate(); }
+};
+window.__dd = {
+	get scene() { return scene; },
+	pause() { paused = true; },
+	resume() { paused = false; },
+	step(dt) { manualStep(dt); },
+	block: () => doBlock(),
+	sword: () => doSword(),
+	scoreForTime,
+	constants: { MAX_HP, BASE_DAMAGE, SWORD_COOLDOWN, HIT_PENALTY, MAX_TIME, DUR },
+	teamsForSeed: (seed) => pickTeam(String(seed)),
+	buttonCenter: (which) => hud.buttonCenter(which),
+	get snapshot() {
+		return {
+			phase: state.phase, phaseT: Number(state.phaseT.toFixed(3)), elapsed: Number(state.elapsed.toFixed(3)),
+			hp: state.hp, monsterIndex: state.monsterIndex, team: state.team.slice(), blockBonus: state.blockBonus,
+			swordCd: Number(state.swordCd.toFixed(3)), finished: state.finished, win: state.win,
+			stats: { ...state.stats }, result: state.result,
+			monster: scene && scene.actor ? { id: scene.actor.id, state: scene.actor.state, isBoss: scene.actor.isBoss } : null,
+			tutorial: tut ? { cycles: tut.cycles, blockDone: tut.blockDone, strikeDone: tut.strikeDone, showing: tut.showing } : null,
+		};
+	},
+};
+
 boot();
+
+
+

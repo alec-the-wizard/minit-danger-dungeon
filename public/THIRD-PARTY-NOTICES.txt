@@ -56,21 +56,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------
-Component:  "Title Screen", from "5 Chiptunes (Action)"
-Source:     https://opengameart.org/content/5-chiptunes-action
-Author:     Juhani Junkala (SubspaceAudio)
-License:    CC0 1.0 Universal (public domain dedication)
-
-The author's INFO.txt accompanying the pack states: "You can do anything you
-want with these tunes." No attribution is required; it is given here anyway.
-
-Full text: https://creativecommons.org/publicdomain/zero/1.0/legalcode
-
-The track ships resampled to mono 16 kHz and encoded as G.711 mu-law
-(tools/gen-music.mjs). No other change was made; the loop point is the
-author's own.
-
---------------------------------------------------------------------------
 Component:  Lato
 Source:     https://fonts.google.com/specimen/Lato
 Author:     Lukasz Dziedzic

@@ -1,25 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-<title>Bouncy Ball</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#07080f" />
+<title>Danger Dungeon</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23f5c84c'/%3E%3Ccircle cx='32' cy='32' r='25' fill='%231949b4'/%3E%3Cpath d='M32 12c-6 3-11 4-15 4 0 11 1 22 15 32 14-10 15-21 15-32-4 0-9-1-15-4z' fill='%23fff'/%3E%3C/svg%3E" />
 
 <style>
-	:root { color-scheme: dark; }
+	:root {
+		color-scheme: dark;
+		--gold-hi: #fff4b8;
+		--gold: #f5c84c;
+		--gold-lo: #b97a16;
+		--gold-deep: #6d4108;
+	}
+	* { box-sizing: border-box; }
 	html, body {
 		margin: 0;
+		width: 100%;
 		height: 100%;
-		background: #0d1b2a;
+		position: fixed;
+		inset: 0;
+		background: #07080f;
 		overflow: hidden;
-		/* Touch is the only input, and the browser's own gestures are all
-		   unwanted: double-tap zoom eats fast repeat taps, and the overscroll
-		   bounce drags the whole game while the player is aiming. */
 		touch-action: none;
 		overscroll-behavior: none;
 		-webkit-user-select: none;
 		user-select: none;
+		-webkit-touch-callout: none;
 		-webkit-tap-highlight-color: transparent;
+		font-family: "Trebuchet MS", "Segoe UI", system-ui, -apple-system, sans-serif;
 	}
-	#application-canvas { display: block; width: 100%; height: 100%; outline: none; }
+	#stage { position: absolute; inset: 0; overflow: hidden; }
+	#application-canvas {
+		position: absolute; inset: 0; width: 100%; height: 100%;
+		display: block; outline: none; touch-action: none;
+	}
 
+	/* ---- red screen flash when the player is hit ------------------------ */
+	#damage-flash {
+		position: absolute; inset: 0; z-index: 6; pointer-events: none;
+		background: radial-gradient(circle at 50% 46%, #ff3a28 0%, #e01414 62%, #b00707 100%);
+		opacity: 0;
+		will-change: opacity;
+	}
+
+	/* ---- HUD ------------------------------------------------------------ */
+	#hud {
+		position: absolute; inset: 0; z-index: 10; pointer-events: none;
+		--bar-w: clamp(212px, 66vw, 520px);
+		--bar-h: clamp(24px, 6.6vw, 40px);
+		--bar-top: calc(env(safe-area-inset-top, 0px) + clamp(16px, 4.2vh, 44px));
+		--skull: clamp(54px, 15.5vw, 88px);
+		--btn: clamp(92px, 26.5vw, 168px);
+		--edge-x: clamp(14px, 5.2vw, 46px);
+		--edge-y: calc(env(safe-area-inset-bottom, 0px) + clamp(16px, 4.4vh, 46px));
+	}
+
+	/* ---- monster health bar -------------------------------------------- */
+	#enemy-bar {
+		position: absolute; top: var(--bar-top); left: 50%;
+		width: var(--bar-w); height: var(--bar-h);
+		transform: translateX(-50%);
+		transition: opacity 0.22s ease;
+		will-change: transform, opacity;
+	}
+	#enemy-bar.hidden { opacity: 0; }
+	#enemy-bar.spawn { animation: barSpawn 0.34s cubic-bezier(.2, 1.5, .5, 1); }
+	@keyframes barSpawn {
+		0% { transform: translateX(-50%) scale(0.82); }
+		100% { transform: translateX(-50%) scale(1); }
+	}
+	#enemy-bar .bar-frame {
+		position: relative; width: 100%; height: 100%;
+		padding: clamp(3px, 0.9vw, 4.5px);
+		border-radius: 6px 999px 999px 6px;
+		background: linear-gradient(180deg, #fff8c9 0%, #f8d160 22%, #d3921e 50%, #7c4a09 76%, #e9b640 100%);
+		box-shadow:
+			0 2.5px 0 rgba(62, 33, 4, 0.95),
+			0 6px 14px rgba(0, 0, 0, 0.6),
+			inset 0 1px 1px rgba(255, 255, 255, 0.7);
+	}
+	#enemy-bar .hp-track {
+		position: relative; width: 100%; height: 100%; overflow: hidden;
+		border-radius: 3px 999px 999px 3px;
+		background: #2a0406;
+		box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.7);
+	}
+	.hp-layer { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; }
+	#hp-taken {
+		width: 100%;
+		background: linear-gradient(180deg, #4c0c10 0%, #36060a 52%, #240405 100%);
+	}
+	#hp-red {
+		border-radius: 0 999px 999px 0;
+		background: linear-gradient(180deg, #ff8574 0%, #f43a3c 34%, #cc1a23 68%, #8a0a12 100%);
+		box-shadow: inset 0 -2px 3px rgba(0, 0, 0, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.35);
+	}
+	#hp-white {
+		width: 0%;
+		background: linear-gradient(180deg, #ffffff 0%, #fff6ee 52%, #eed6cb 100%);
+		box-shadow: 0 0 10px rgba(255, 255, 255, 0.85);
+		border-radius: 0 5px 5px 0;
+	}
+	#hp-gloss {
+		background: linear-gradient(180deg, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.12) 36%, rgba(255, 255, 255, 0) 54%, rgba(0, 0, 0, 0.22) 100%);
+		pointer-events: none;
+	}
+	#skull {
+		position: absolute; z-index: 3;
+		left: calc(var(--skull) * -0.44);
+		top: 50%;
+		width: var(--skull); height: auto;
+		transform: translateY(-50%);
+		transform-origin: 50% 55%;
+		pointer-events: none;
+		filter: drop-shadow(0 3px 2px rgba(0, 0, 0, 0.65));
+	}
+	#skull svg { display: block; width: 100%; height: auto; overflow: visible; }
+	#skull.shake { animation: skullShake 0.42s ease; }
+	@keyframes skullShake {
+		0%, 100% { transform: translateY(-50%) rotate(0deg) scale(1); }
+		18% { transform: translateY(-50%) rotate(-11deg) scale(1.1); }
+		42% { transform: translateY(-50%) rotate(9deg) scale(1.04); }
+		68% { transform: translateY(-50%) rotate(-5deg) scale(1); }
+	}
+
+	/* ---- action buttons -------------------------------------------------- */
+	.action-btn {
+		position: absolute; z-index: 12; pointer-events: auto;
+		width: var(--btn); height: var(--btn);
+		margin: 0; padding: 0; border: 0; background: none;
+		border-radius: 50%; outline: none; cursor: pointer;
+		touch-action: none; -webkit-appearance: none; appearance: none;
+	}
+	#btn-shield { left: var(--edge-x); bottom: var(--edge-y); }
+	#btn-sword { right: var(--edge-x); bottom: var(--edge-y); }
+	.action-btn::before {
+		content: ""; position: absolute; inset: -7%; border-radius: 50%;
+		opacity: 0; pointer-events: none; transition: opacity 0.15s ease;
+	}
+	#btn-shield.cue::before {
+		opacity: 1;
+		animation: cuePulse 0.42s ease-in-out infinite alternate;
+		box-shadow: 0 0 0 5px rgba(104, 184, 255, 0.95), 0 0 30px 12px rgba(58, 150, 255, 0.85);
+	}
+	#btn-sword.cue::before {
+		opacity: 1;
+		animation: cuePulse 0.42s ease-in-out infinite alternate;
+		box-shadow: 0 0 0 5px rgba(255, 128, 92, 0.95), 0 0 30px 12px rgba(255, 70, 50, 0.85);
+	}
+	@keyframes cuePulse {
+		from { transform: scale(0.95); filter: brightness(0.92); }
+		to { transform: scale(1.08); filter: brightness(1.12); }
+	}
+	.btn-ring {
+		position: absolute; inset: 0; display: block; border-radius: 50%;
+		padding: clamp(4px, 1.15vw, 7px);
+		background: linear-gradient(180deg, #fff6c0 0%, #f7cc54 24%, #c2831a 52%, #754609 74%, #e8b23c 100%);
+		box-shadow:
+			0 4px 0 rgba(48, 26, 3, 0.95),
+			0 9px 20px rgba(0, 0, 0, 0.6),
+			0 0 0 1px rgba(52, 28, 4, 0.7),
+			inset 0 1px 1px rgba(255, 255, 255, 0.75);
+		transition: transform 0.07s ease, filter 0.12s ease;
+		will-change: transform;
+	}
+	.action-btn.pressed .btn-ring { transform: scale(0.91); filter: brightness(1.2) saturate(1.1); }
+	.btn-face {
+		position: relative; width: 100%; height: 100%; border-radius: 50%; overflow: hidden;
+		display: flex; align-items: center; justify-content: center;
+		box-shadow:
+			inset 0 3px 3px rgba(255, 255, 255, 0.38),
+			inset 0 -6px 10px rgba(0, 0, 0, 0.48),
+			inset 0 0 0 2px rgba(0, 0, 0, 0.28);
+	}
+	#btn-shield .btn-face {
+		background: radial-gradient(circle at 34% 27%, #7cc0ff 0%, #3180f0 38%, #1849b4 74%, #0b2a72 100%);
+	}
+	#btn-sword .btn-face {
+		background: radial-gradient(circle at 34% 27%, #ff9d7c 0%, #ef4637 38%, #b11b1c 74%, #6c0d11 100%);
+	}
+	.action-btn .icon {
+		width: 58%; height: 58%; display: block;
+		filter: drop-shadow(0 2.5px 0 rgba(0, 0, 0, 0.38));
+		pointer-events: none;
+	}
+	.cd-mask {
+		position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+	}
 </style>
 
 <script>
@@ -172,6 +342,84 @@
 	})();
 }());
 </script>
+</head>
+<body>
+<div id="stage">
+	<canvas id="application-canvas"></canvas>
+	<div id="damage-flash" aria-hidden="true"></div>
 
-<canvas id="application-canvas"></canvas>
+	<div id="hud">
+		<!-- Current monster health bar: golden frame, very dark red taken layer,
+		     red current health, and a white "damage just dealt" ghost bar. -->
+		<div id="enemy-bar" class="hidden" aria-hidden="true">
+			<div class="bar-frame">
+				<div class="hp-track">
+					<div id="hp-taken" class="hp-layer"></div>
+					<div id="hp-red" class="hp-layer"></div>
+					<div id="hp-white" class="hp-layer"></div>
+					<div id="hp-gloss" class="hp-layer"></div>
+				</div>
+			</div>
+			<div id="skull">
+				<svg viewBox="0 0 80 88" aria-hidden="true">
+					<defs>
+						<linearGradient id="skullGrad" x1="0" y1="0" x2="0" y2="1">
+							<stop offset="0" stop-color="#fffdf3"/>
+							<stop offset="0.55" stop-color="#eadfc6"/>
+							<stop offset="1" stop-color="#b5a17e"/>
+						</linearGradient>
+					</defs>
+					<path d="M40 5 C20 5 7 19 7 39 C7 51 13 59 22 65 L23 77 C23 83 28 86 34 86 L46 86 C52 86 57 83 57 77 L58 65 C67 59 73 51 73 39 C73 19 60 5 40 5 Z"
+						fill="url(#skullGrad)" stroke="#2c1709" stroke-width="4" stroke-linejoin="round"/>
+					<ellipse cx="27" cy="42" rx="9.5" ry="12" fill="#2a1208" transform="rotate(-10 27 42)"/>
+					<ellipse cx="53" cy="42" rx="9.5" ry="12" fill="#2a1208" transform="rotate(10 53 42)"/>
+					<circle cx="28.5" cy="44.5" r="2.2" fill="#ff6a2a" opacity="0.85"/>
+					<circle cx="51.5" cy="44.5" r="2.2" fill="#ff6a2a" opacity="0.85"/>
+					<path d="M40 49 L33 61 Q40 65 47 61 Z" fill="#2a1208"/>
+					<path d="M26 75 Q40 71 54 75" fill="none" stroke="#2a1208" stroke-width="3" stroke-linecap="round"/>
+					<path d="M33 73 V85 M40 72 V85 M47 73 V85" stroke="#2a1208" stroke-width="3" stroke-linecap="round"/>
+					<path d="M17 30 Q23 18 34 13" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="3.5" stroke-linecap="round"/>
+				</svg>
+			</div>
+		</div>
+
+		<!-- Bottom-left: shield (block). Bottom-right: sword (strike). -->
+		<button id="btn-shield" class="action-btn" type="button" aria-label="Shield: block the attack">
+			<span class="btn-ring"><span class="btn-face">
+				<svg class="icon" viewBox="0 0 64 64" aria-hidden="true">
+					<defs>
+						<linearGradient id="shieldIconGrad" x1="0" y1="0" x2="0" y2="1">
+							<stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dbe8ff"/>
+						</linearGradient>
+					</defs>
+					<path d="M32 4.6 C24.4 8.8 16 10.6 10.2 11 C9.7 24 11 40.8 32 59.6 C53 40.8 54.3 24 53.8 11 C48 10.6 39.6 8.8 32 4.6 Z"
+						fill="url(#shieldIconGrad)"/>
+					<path d="M32 11.5 V50.5 M18.5 23.5 H45.5" fill="none" stroke="#2a6be0" stroke-width="4.2" stroke-linecap="round" opacity="0.9"/>
+				</svg>
+			</span></span>
+		</button>
+
+		<button id="btn-sword" class="action-btn" type="button" aria-label="Sword: strike the opening">
+			<span class="btn-ring"><span class="btn-face">
+				<svg class="icon" viewBox="0 0 64 64" aria-hidden="true">
+					<defs>
+						<linearGradient id="swordIconGrad" x1="0" y1="0" x2="0" y2="1">
+							<stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ffe4da"/>
+						</linearGradient>
+					</defs>
+					<g transform="rotate(45 32 32)">
+						<path d="M32 3 L37.6 13.2 V34 H26.4 V13.2 Z" fill="url(#swordIconGrad)"/>
+						<rect x="18.6" y="34" width="26.8" height="6.4" rx="2.6" fill="url(#swordIconGrad)"/>
+						<rect x="28.9" y="40.4" width="6.2" height="13.2" rx="2.2" fill="url(#swordIconGrad)"/>
+						<circle cx="32" cy="56.6" r="4.7" fill="url(#swordIconGrad)"/>
+						<path d="M32 9 V31.5" fill="none" stroke="#d92f2a" stroke-width="2.2" stroke-linecap="round" opacity="0.6"/>
+					</g>
+				</svg>
+				<span id="cd-mask" class="cd-mask"></span>
+			</span></span>
+		</button>
+	</div>
+</div>
 <script type="module" src="/src/main.js"></script>
+</body>
+</html>

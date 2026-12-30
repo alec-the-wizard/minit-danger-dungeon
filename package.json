@@ -1,9 +1,9 @@
 {
-  "name": "minit-template-playcanvas",
+  "name": "danger-dungeon",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "PlayCanvas starter template for Minit Games",
+  "description": "Danger Dungeon - a one-minute first-person PlayCanvas game for Minit Games",
   "scripts": {
     "dev": "vite",
     "build": "vite build && node tools/check-meta.mjs",
